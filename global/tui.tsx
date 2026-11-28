@@ -1,37 +1,58 @@
 /** @jsxImportSource @opentui/solid */
 import { Plugin } from "@opencode/plugin/tui";
 import { Show, createSignal } from "solid-js";
-import {
-  FALLBACK_CNY_PER_USD,
-  formatCny,
-  loadCnyPerUsd,
-  readCachedCnyPerUsd,
-} from "./rate.ts";
+import { formatCny, loadCnyPerUsd, readCachedRate } from "./rate.ts";
+
+/** 拉取失败且没有可用缓存时的提示。 */
+const RATE_UNAVAILABLE_MESSAGE = "无法获取 USD 兑 CNY 汇率，已隐藏费用金额。";
+
+/** 缓存超过 10 天时的提示。 */
+const RATE_STALE_MESSAGE = "汇率缓存已超过 10 天，金额按旧汇率估算。";
 
 /**
  * 在输入框状态栏追加会话累计人民币费用。
  *
- * 汇率在插件启动时取一次：先用缓存（或 6.65）即时渲染，联网结果回来后更新一次；
+ * 汇率在插件启动时取一次：先用缓存即时渲染，联网结果回来后更新一次；
  * 之后整个进程复用，不随会话切换或消息刷新重新取价。
  */
 export default Plugin.define({
   id: "opencode-cny-cost",
   setup(context) {
     const [cnyPerUsd, setCnyPerUsd] = createSignal(
-      readCachedCnyPerUsd() ?? FALLBACK_CNY_PER_USD,
+      readCachedRate()?.cnyPerUsd,
     );
 
-    // 不阻塞首屏：拉取失败由 loadCnyPerUsd 自行回退，不会 reject。
-    void loadCnyPerUsd().then(setCnyPerUsd).catch(() => {});
+    // 不阻塞首屏：loadCnyPerUsd 不会 reject，失败原因以 toast 呈现。
+    void loadCnyPerUsd()
+      .then((result) => {
+        if (result.cnyPerUsd === undefined) {
+          setCnyPerUsd(undefined);
+          context.ui.toast.show({
+            message: RATE_UNAVAILABLE_MESSAGE,
+            variant: "error",
+          });
+          return;
+        }
+
+        setCnyPerUsd(result.cnyPerUsd);
+        if (!result.fresh) {
+          context.ui.toast.show({
+            message: RATE_STALE_MESSAGE,
+            variant: "error",
+          });
+        }
+      })
+      .catch(() => {});
 
     return context.ui.slot({
       append: "prompt.footer.status",
       render: (props) => {
         // 必须在 JSX 内读取 props.sessionID，解构会丢响应式。
-        const amount = () =>
-          props.sessionID
-            ? formatCny(context.data.session.cost(props.sessionID), cnyPerUsd())
-            : "";
+        const amount = () => {
+          const rate = cnyPerUsd();
+          if (!props.sessionID || rate === undefined) return "";
+          return formatCny(context.data.session.cost(props.sessionID), rate);
+        };
 
         return (
           <Show when={amount()}>

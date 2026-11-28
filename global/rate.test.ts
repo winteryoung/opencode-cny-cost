@@ -1,26 +1,34 @@
 import { describe, expect, it } from "vitest";
 import {
-  FALLBACK_CNY_PER_USD,
+  CACHE_TTL_MS,
   RATE_TIMEOUT_MS,
   cacheFilePath,
   fetchCnyPerUsd,
   formatCny,
+  isCacheFresh,
   loadCnyPerUsd,
   parseCache,
   parseRateResponse,
-  readCachedCnyPerUsd,
+  readCachedRate,
   serializeCache,
   writeCacheFile,
   type FetchLike,
 } from "./rate.ts";
 
+const CACHE_TIME = "2026-11-29T00:00:00.000Z";
+const NOW = new Date("2026-11-29T12:00:00.000Z");
+
 function okResponse(body: unknown): Awaited<ReturnType<FetchLike>> {
   return { ok: true, status: 200, json: async () => body };
 }
 
-function cacheRaw(cnyPerUsd: number): string {
-  return serializeCache(cnyPerUsd, "2026-11-29T00:00:00.000Z");
+function cacheRaw(cnyPerUsd: number, fetchedAt: string = CACHE_TIME): string {
+  return serializeCache(cnyPerUsd, fetchedAt);
 }
+
+const offline: FetchLike = async () => {
+  throw new Error("断网");
+};
 
 describe("parseRateResponse", () => {
   it("读取 frankfurter 的 rates.CNY", () => {
@@ -51,10 +59,10 @@ describe("parseRateResponse", () => {
 });
 
 describe("缓存解析", () => {
-  it("有效缓存返回汇率", () => {
+  it("有效缓存返回完整条目", () => {
     expect(parseCache(cacheRaw(6.72))).toEqual({
       cnyPerUsd: 6.72,
-      fetchedAt: "2026-11-29T00:00:00.000Z",
+      fetchedAt: CACHE_TIME,
     });
   });
 
@@ -82,14 +90,17 @@ describe("缓存解析", () => {
   });
 
   it("读缓存文本：缺失、非法、有效", () => {
-    expect(readCachedCnyPerUsd(() => undefined)).toBeUndefined();
-    expect(readCachedCnyPerUsd(() => "{")).toBeUndefined();
-    expect(readCachedCnyPerUsd(() => cacheRaw(6.8))).toBe(6.8);
+    expect(readCachedRate(() => undefined)).toBeUndefined();
+    expect(readCachedRate(() => "{")).toBeUndefined();
+    expect(readCachedRate(() => cacheRaw(6.8))).toEqual({
+      cnyPerUsd: 6.8,
+      fetchedAt: CACHE_TIME,
+    });
   });
 
   it("读缓存抛错时返回 undefined", () => {
     expect(
-      readCachedCnyPerUsd(() => {
+      readCachedRate(() => {
         throw new Error("读盘失败");
       }),
     ).toBeUndefined();
@@ -142,112 +153,204 @@ describe("fetchCnyPerUsd", () => {
   });
 });
 
-describe("loadCnyPerUsd 回退链", () => {
-  it("拉取成功：用新值并写入缓存", async () => {
+describe("isCacheFresh", () => {
+  it("刚写入的缓存新鲜", () => {
+    expect(isCacheFresh(CACHE_TIME, NOW)).toBe(true);
+  });
+
+  it("恰好 10 天仍在有效期内", () => {
+    const fetchedAt = new Date(NOW.getTime() - CACHE_TTL_MS).toISOString();
+    expect(isCacheFresh(fetchedAt, NOW)).toBe(true);
+  });
+
+  it("超过 10 天视为过期", () => {
+    const fetchedAt = new Date(NOW.getTime() - CACHE_TTL_MS - 1).toISOString();
+    expect(isCacheFresh(fetchedAt, NOW)).toBe(false);
+  });
+
+  it("未来时间不可用", () => {
+    const fetchedAt = new Date(NOW.getTime() + 1).toISOString();
+    expect(isCacheFresh(fetchedAt, NOW)).toBe(false);
+  });
+
+  it.each([
+    ["缺失", ""],
+    ["非日期", "不是时间"],
+  ])("fetchedAt %s 不新鲜", (_label, fetchedAt) => {
+    expect(isCacheFresh(fetchedAt, NOW)).toBe(false);
+  });
+});
+
+describe("loadCnyPerUsd 加载结果", () => {
+  const now = () => NOW;
+
+  it("拉取成功：返回联网来源并写入缓存", async () => {
     let written: string | undefined;
-    const rate = await loadCnyPerUsd({
+    const result = await loadCnyPerUsd({
       fetchImpl: async () => okResponse({ rates: { CNY: 7.1 } }),
       writeCache: (raw) => {
         written = raw;
       },
       readCache: () => cacheRaw(6.65),
-      now: () => new Date("2026-11-29T12:34:56.000Z"),
+      now,
     });
 
-    expect(rate).toBe(7.1);
-    expect(written).toBe(
-      serializeCache(7.1, "2026-11-29T12:34:56.000Z"),
-    );
+    expect(result).toEqual({
+      cnyPerUsd: 7.1,
+      source: "network",
+      fresh: true,
+    });
+    expect(written).toBe(serializeCache(7.1, NOW.toISOString()));
   });
 
   it("拉取成功但写缓存失败：仍用新值，不抛错", async () => {
-    const rate = await loadCnyPerUsd({
+    const result = await loadCnyPerUsd({
       fetchImpl: async () => okResponse({ rates: { CNY: 7.2 } }),
       writeCache: () => {
         throw new Error("只读目录");
       },
+      now,
     });
-    expect(rate).toBe(7.2);
+    expect(result).toEqual({
+      cnyPerUsd: 7.2,
+      source: "network",
+      fresh: true,
+    });
   });
 
-  it("fetch 抛错：读缓存", async () => {
-    const rate = await loadCnyPerUsd({
-      fetchImpl: async () => {
-        throw new Error("断网");
-      },
+  it("fetch 抛错：读未过期缓存", async () => {
+    const result = await loadCnyPerUsd({
+      fetchImpl: offline,
       readCache: () => cacheRaw(6.88),
       writeCache: () => {
         throw new Error("不应写缓存");
       },
+      now,
     });
-    expect(rate).toBe(6.88);
+    expect(result).toEqual({
+      cnyPerUsd: 6.88,
+      source: "cache",
+      fresh: true,
+    });
   });
 
   it("接口非 2xx：读缓存", async () => {
-    const rate = await loadCnyPerUsd({
+    const result = await loadCnyPerUsd({
       fetchImpl: async () => ({
         ok: false,
         status: 500,
         json: async () => ({}),
       }),
       readCache: () => cacheRaw(6.7),
+      now,
     });
-    expect(rate).toBe(6.7);
+    expect(result).toEqual({
+      cnyPerUsd: 6.7,
+      source: "cache",
+      fresh: true,
+    });
   });
 
   it("响应字段异常：读缓存，不写入 NaN", async () => {
     let written = false;
-    const rate = await loadCnyPerUsd({
+    const result = await loadCnyPerUsd({
       fetchImpl: async () => okResponse({ rates: { CNY: "oops" } }),
       readCache: () => cacheRaw(6.9),
       writeCache: () => {
         written = true;
       },
+      now,
     });
-    expect(rate).toBe(6.9);
+    expect(result).toEqual({
+      cnyPerUsd: 6.9,
+      source: "cache",
+      fresh: true,
+    });
     expect(written).toBe(false);
   });
 
   it("超时：读缓存", async () => {
-    const rate = await loadCnyPerUsd({
+    const result = await loadCnyPerUsd({
       fetchImpl: () => new Promise(() => {}),
       timeoutMs: 5,
       readCache: () => cacheRaw(6.75),
+      now,
     });
-    expect(rate).toBe(6.75);
+    expect(result).toEqual({
+      cnyPerUsd: 6.75,
+      source: "cache",
+      fresh: true,
+    });
   });
 
-  it("缓存缺失：回退 6.65", async () => {
-    const rate = await loadCnyPerUsd({
-      fetchImpl: async () => {
-        throw new Error("断网");
-      },
+  it("缓存过期：保留旧汇率并标记不新鲜", async () => {
+    const fetchedAt = new Date(NOW.getTime() - CACHE_TTL_MS - 1).toISOString();
+    const result = await loadCnyPerUsd({
+      fetchImpl: offline,
+      readCache: () => cacheRaw(6.5, fetchedAt),
+      now,
+    });
+    expect(result).toEqual({
+      cnyPerUsd: 6.5,
+      source: "cache",
+      fresh: false,
+    });
+  });
+
+  it("缓存缺少 fetchedAt：可用但标记不新鲜", async () => {
+    const result = await loadCnyPerUsd({
+      fetchImpl: offline,
+      readCache: () => JSON.stringify({ cnyPerUsd: 6.6 }),
+      now,
+    });
+    expect(result).toEqual({
+      cnyPerUsd: 6.6,
+      source: "cache",
+      fresh: false,
+    });
+  });
+
+  it("缓存时间在未来：可用但标记不新鲜", async () => {
+    const fetchedAt = new Date(NOW.getTime() + 60_000).toISOString();
+    const result = await loadCnyPerUsd({
+      fetchImpl: offline,
+      readCache: () => cacheRaw(6.6, fetchedAt),
+      now,
+    });
+    expect(result).toEqual({
+      cnyPerUsd: 6.6,
+      source: "cache",
+      fresh: false,
+    });
+  });
+
+  it("缓存缺失：没有可用汇率", async () => {
+    const result = await loadCnyPerUsd({
+      fetchImpl: offline,
       readCache: () => undefined,
+      now,
     });
-    expect(rate).toBe(FALLBACK_CNY_PER_USD);
-    expect(rate).toBe(6.65);
+    expect(result).toEqual({ fresh: false });
   });
 
-  it("缓存非法：回退 6.65", async () => {
-    const rate = await loadCnyPerUsd({
-      fetchImpl: async () => {
-        throw new Error("断网");
-      },
+  it("缓存非法：没有可用汇率", async () => {
+    const result = await loadCnyPerUsd({
+      fetchImpl: offline,
       readCache: () => JSON.stringify({ cnyPerUsd: "6.65" }),
+      now,
     });
-    expect(rate).toBe(6.65);
+    expect(result).toEqual({ fresh: false });
   });
 
-  it("读缓存抛错：回退 6.65", async () => {
-    const rate = await loadCnyPerUsd({
-      fetchImpl: async () => {
-        throw new Error("断网");
-      },
+  it("读缓存抛错：没有可用汇率", async () => {
+    const result = await loadCnyPerUsd({
+      fetchImpl: offline,
       readCache: () => {
         throw new Error("读盘失败");
       },
+      now,
     });
-    expect(rate).toBe(6.65);
+    expect(result).toEqual({ fresh: false });
   });
 });
 

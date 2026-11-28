@@ -14,11 +14,24 @@ export const RATE_URL = "https://api.frankfurter.dev/v1/latest?base=USD&symbols=
 /** 汇率请求超时（毫秒）。 */
 export const RATE_TIMEOUT_MS = 2000;
 
-/** 缓存缺失或非法时的兜底汇率；按实测现价初始化，非猜测。 */
-export const FALLBACK_CNY_PER_USD = 6.65;
-
 /** 缓存文件名；目录由 `cacheFilePath` 决定。 */
 export const CACHE_FILE_NAME = "opencode-cny-cost.json";
+
+/** 缓存有效期：10 天；超过即视为过期，只展示旧值并提示。 */
+export const CACHE_TTL_MS = 10 * 24 * 60 * 60 * 1000;
+
+/** 汇率来源：联网拉取或本地缓存。 */
+export type RateSource = "network" | "cache";
+
+/** 一次汇率加载的结果；没有可信汇率时 `cnyPerUsd` 与 `source` 缺省。 */
+export type RateLoadResult = {
+  /** 可展示的汇率；拉取失败且缓存不可用时缺省。 */
+  cnyPerUsd?: number;
+  /** 汇率来源；没有可用汇率时缺省。 */
+  source?: RateSource;
+  /** 缓存是否在有效期内；联网新值恒为 true，没有可用汇率时为 false。 */
+  fresh: boolean;
+};
 
 /** 汇率缓存内容。 */
 export type RateCache = {
@@ -85,6 +98,20 @@ export function serializeCache(cnyPerUsd: number, fetchedAt: string): string {
   return JSON.stringify({ cnyPerUsd, fetchedAt });
 }
 
+/**
+ * 缓存时间是否可信：`fetchedAt` 可解析，且距 `now` 在 0–10 天（含边界）。
+ * 缺失、非法或晚于当前时间都不新鲜。
+ */
+export function isCacheFresh(fetchedAt: string, now: Date = new Date()): boolean {
+  if (typeof fetchedAt !== "string" || fetchedAt.length === 0) return false;
+  const fetched = Date.parse(fetchedAt);
+  const current = now.getTime();
+  if (!Number.isFinite(fetched) || !Number.isFinite(current)) return false;
+
+  const age = current - fetched;
+  return age >= 0 && age <= CACHE_TTL_MS;
+}
+
 /** 缓存路径固定为 `~/.local/share/opencode/opencode-cny-cost.json`。 */
 export function cacheFilePath(home: string = homedir()): string {
   return path.join(home, ".local", "share", "opencode", CACHE_FILE_NAME);
@@ -109,12 +136,12 @@ export function writeCacheFile(raw: string, file: string = cacheFilePath()): voi
   }
 }
 
-/** 从缓存文本取汇率；读盘或解析失败返回 undefined。 */
-export function readCachedCnyPerUsd(
+/** 从缓存文本读完整条目；读盘或解析失败返回 undefined。 */
+export function readCachedRate(
   read: () => string | undefined = readCacheFile,
-): number | undefined {
+): RateCache | undefined {
   try {
-    return parseCache(read())?.cnyPerUsd;
+    return parseCache(read());
   } catch {
     return undefined;
   }
@@ -154,21 +181,30 @@ export async function fetchCnyPerUsd(
 }
 
 /**
- * 回退链：拉取成功用新值并尽力写缓存；拉取失败读缓存；缓存缺失或非法用 6.65。
- * 不会 reject，保证 TUI 永远拿到一个可用汇率。
+ * 加载汇率：拉取成功用新值并尽力写缓存；拉取失败读缓存，缓存可用时按 10 天有效期标记是否新鲜。
+ * 没有可信汇率时返回 `{ fresh: false }`，不会 reject。
  */
-export async function loadCnyPerUsd(deps: RateDependencies = {}): Promise<number> {
+export async function loadCnyPerUsd(
+  deps: RateDependencies = {},
+): Promise<RateLoadResult> {
+  const now = () => deps.now?.() ?? new Date();
+
   try {
-    const rate = await fetchCnyPerUsd(deps.fetchImpl, deps.timeoutMs);
-    const fetchedAt = (deps.now?.() ?? new Date()).toISOString();
+    const cnyPerUsd = await fetchCnyPerUsd(deps.fetchImpl, deps.timeoutMs);
     try {
-      (deps.writeCache ?? writeCacheFile)(serializeCache(rate, fetchedAt));
+      (deps.writeCache ?? writeCacheFile)(serializeCache(cnyPerUsd, now().toISOString()));
     } catch {
-      // 写缓存失败只影响下次离线兜底，本次仍用刚拉到的汇率。
+      // 写缓存失败只影响下次离线取值，本次仍用刚拉到的汇率。
     }
-    return rate;
+    return { cnyPerUsd, source: "network", fresh: true };
   } catch {
-    return readCachedCnyPerUsd(deps.readCache) ?? FALLBACK_CNY_PER_USD;
+    const cache = readCachedRate(deps.readCache);
+    if (cache === undefined) return { fresh: false };
+    return {
+      cnyPerUsd: cache.cnyPerUsd,
+      source: "cache",
+      fresh: isCacheFresh(cache.fetchedAt, now()),
+    };
   }
 }
 

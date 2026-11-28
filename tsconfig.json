@@ -13,7 +13,9 @@
     "checkJs": true,
     "skipLibCheck": true,
     "esModuleInterop": true,
-    "forceConsistentCasingInFileNames": true
+    "forceConsistentCasingInFileNames": true,
+    "jsx": "react-jsx",
+    "jsxImportSource": "@opentui/solid"
   },
-  "include": ["global/**/*.ts", "scripts/**/*.mjs"]
+  "include": ["global/**/*.ts", "global/**/*.tsx", "scripts/**/*.mjs"]
 }
