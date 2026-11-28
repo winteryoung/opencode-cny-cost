@@ -99,17 +99,26 @@ export function serializeCache(cnyPerUsd: number, fetchedAt: string): string {
 }
 
 /**
- * 缓存时间是否可信：`fetchedAt` 可解析，且距 `now` 在 0–10 天（含边界）。
- * 缺失、非法或晚于当前时间都不新鲜。
+ * 缓存是否可用：`fetchedAt` 可解析且不晚于 `now`。
+ * 可用不等于新鲜：超过 10 天仍可展示旧值，只是会提示过期。
  */
-export function isCacheFresh(fetchedAt: string, now: Date = new Date()): boolean {
+export function isCacheUsable(fetchedAt: string, now: Date = new Date()): boolean {
   if (typeof fetchedAt !== "string" || fetchedAt.length === 0) return false;
   const fetched = Date.parse(fetchedAt);
   const current = now.getTime();
   if (!Number.isFinite(fetched) || !Number.isFinite(current)) return false;
 
-  const age = current - fetched;
-  return age >= 0 && age <= CACHE_TTL_MS;
+  return fetched <= current;
+}
+
+/**
+ * 缓存是否新鲜：可用，且距 `now` 不超过 10 天（含边界）。
+ * 缺失、非法或晚于当前时间既不可用也不新鲜。
+ */
+export function isCacheFresh(fetchedAt: string, now: Date = new Date()): boolean {
+  if (!isCacheUsable(fetchedAt, now)) return false;
+
+  return now.getTime() - Date.parse(fetchedAt) <= CACHE_TTL_MS;
 }
 
 /** 缓存路径固定为 `~/.local/share/opencode/opencode-cny-cost.json`。 */
@@ -200,10 +209,14 @@ export async function loadCnyPerUsd(
   } catch {
     const cache = readCachedRate(deps.readCache);
     if (cache === undefined) return { fresh: false };
+
+    const current = now();
+    if (!isCacheUsable(cache.fetchedAt, current)) return { fresh: false };
+
     return {
       cnyPerUsd: cache.cnyPerUsd,
       source: "cache",
-      fresh: isCacheFresh(cache.fetchedAt, now()),
+      fresh: isCacheFresh(cache.fetchedAt, current),
     };
   }
 }

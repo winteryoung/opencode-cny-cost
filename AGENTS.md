@@ -43,3 +43,4 @@ plan 固定 `docs/plan/<task>.md`，memory 固定 `docs/memory/<task>.md`；小�
 - `global/tsconfig.json` 是自包含的类型配置（不 `extends` 根配置，否则整目录复制后会缺父文件）；根 `tsconfig.json` 与 `npm run check` 同时覆盖 `.tsx`。
 - `.tsx` 文件头必须写 `/** @jsxImportSource @opentui/solid */`；类型检查通过不等于界面正确，改完仍需安装后在 TUI 里实测。
 - 界面文案与注释用中文；不引 moment/dayjs 之类的日期库。
+- `solid-js` 锁在 1.x：`@opentui/solid@0.9.9` 的 peer 是 `solid-js ^1.9.12`，升级到 2.x 只告警不报错，别升。

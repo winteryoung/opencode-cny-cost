@@ -6,6 +6,7 @@ import {
   fetchCnyPerUsd,
   formatCny,
   isCacheFresh,
+  isCacheUsable,
   loadCnyPerUsd,
   parseCache,
   parseRateResponse,
@@ -153,6 +154,30 @@ describe("fetchCnyPerUsd", () => {
   });
 });
 
+describe("isCacheUsable", () => {
+  it("过去的合法时间可用", () => {
+    expect(isCacheUsable(CACHE_TIME, NOW)).toBe(true);
+  });
+
+  it("超过 10 天仍可用，只是不新鲜", () => {
+    const fetchedAt = new Date(NOW.getTime() - CACHE_TTL_MS - 1).toISOString();
+    expect(isCacheUsable(fetchedAt, NOW)).toBe(true);
+    expect(isCacheFresh(fetchedAt, NOW)).toBe(false);
+  });
+
+  it.each([
+    ["缺失", ""],
+    ["非日期", "不是时间"],
+  ])("fetchedAt %s 不可用", (_label, fetchedAt) => {
+    expect(isCacheUsable(fetchedAt, NOW)).toBe(false);
+  });
+
+  it("未来时间不可用", () => {
+    const fetchedAt = new Date(NOW.getTime() + 1).toISOString();
+    expect(isCacheUsable(fetchedAt, NOW)).toBe(false);
+  });
+});
+
 describe("isCacheFresh", () => {
   it("刚写入的缓存新鲜", () => {
     expect(isCacheFresh(CACHE_TIME, NOW)).toBe(true);
@@ -297,31 +322,23 @@ describe("loadCnyPerUsd 加载结果", () => {
     });
   });
 
-  it("缓存缺少 fetchedAt：可用但标记不新鲜", async () => {
+  it("缓存缺少 fetchedAt：没有可用汇率", async () => {
     const result = await loadCnyPerUsd({
       fetchImpl: offline,
       readCache: () => JSON.stringify({ cnyPerUsd: 6.6 }),
       now,
     });
-    expect(result).toEqual({
-      cnyPerUsd: 6.6,
-      source: "cache",
-      fresh: false,
-    });
+    expect(result).toEqual({ fresh: false });
   });
 
-  it("缓存时间在未来：可用但标记不新鲜", async () => {
+  it("缓存时间在未来：没有可用汇率", async () => {
     const fetchedAt = new Date(NOW.getTime() + 60_000).toISOString();
     const result = await loadCnyPerUsd({
       fetchImpl: offline,
       readCache: () => cacheRaw(6.6, fetchedAt),
       now,
     });
-    expect(result).toEqual({
-      cnyPerUsd: 6.6,
-      source: "cache",
-      fresh: false,
-    });
+    expect(result).toEqual({ fresh: false });
   });
 
   it("缓存缺失：没有可用汇率", async () => {

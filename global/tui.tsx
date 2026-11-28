@@ -1,7 +1,7 @@
 /** @jsxImportSource @opentui/solid */
 import { Plugin } from "@opencode/plugin/tui";
 import { Show, createSignal } from "solid-js";
-import { formatCny, loadCnyPerUsd, readCachedRate } from "./rate.ts";
+import { formatCny, isCacheUsable, loadCnyPerUsd, readCachedRate } from "./rate.ts";
 
 /** 拉取失败且没有可用缓存时的提示。 */
 const RATE_UNAVAILABLE_MESSAGE = "无法获取 USD 兑 CNY 汇率，已隐藏费用金额。";
@@ -18,8 +18,9 @@ const RATE_STALE_MESSAGE = "汇率缓存已超过 10 天，金额按旧汇率估
 export default Plugin.define({
   id: "opencode-cny-cost",
   setup(context) {
+    const cached = readCachedRate();
     const [cnyPerUsd, setCnyPerUsd] = createSignal(
-      readCachedRate()?.cnyPerUsd,
+      cached && isCacheUsable(cached.fetchedAt) ? cached.cnyPerUsd : undefined,
     );
 
     // 不阻塞首屏：loadCnyPerUsd 不会 reject，失败原因以 toast 呈现。
