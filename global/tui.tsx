@@ -10,7 +10,10 @@ const RATE_UNAVAILABLE_MESSAGE = "无法获取 USD 兑 CNY 汇率，已隐藏费
 const RATE_STALE_MESSAGE = "汇率缓存已超过 10 天，金额按旧汇率估算。";
 
 /**
- * 在输入框状态栏追加会话累计人民币费用。
+ * 在输入框 footer 追加会话累计人民币费用。
+ *
+ * 锚点是 `prompt.footer` 的 append：内置 footer 插件（`opencode.prompt.footer`）
+ * 也 append 到同一路径，插件按启用顺序渲染，本插件排在内置之后，因此金额位于整行最右。
  *
  * 汇率在插件启动时取一次：先用缓存即时渲染，联网结果回来后更新一次；
  * 之后整个进程复用，不随会话切换或消息刷新重新取价。
@@ -46,7 +49,7 @@ export default Plugin.define({
       .catch(() => {});
 
     return context.ui.slot({
-      append: "prompt.footer.status",
+      append: "prompt.footer",
       render: (props) => {
         // 必须在 JSX 内读取 props.sessionID，解构会丢响应式。
         const amount = () => {

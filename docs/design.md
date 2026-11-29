@@ -5,7 +5,8 @@
 ## 插件落点与渲染
 
 - 会话累计成本从 `context.data.session.cost(sessionID)` 读取，只读，不写库、不改 `opencode.json` 定价。
-- 显示位置是 `context.ui.slot({ append: "prompt.footer.status" })`；slot 的 props（`sessionID` / `mode` / `showDetails`）是响应式 getter，必须在 JSX 内读取，解构会丢响应式、金额不再随消息更新。
+- 显示位置是 `context.ui.slot({ append: "prompt.footer" })`；内置 footer 插件 `opencode.prompt.footer` 同样 append 到 `prompt.footer`，同一锚点按插件启用顺序渲染，本插件排在内置之后，金额因此位于整行最右（`$`/上下文占用那组的右边）。
+- slot 的 props（`sessionID` / `mode` / `showDetails`）是响应式 getter，必须在 JSX 内读取，解构会丢响应式、金额不再随消息更新。
 - `¥` 不跟 `showDetails` 绑定，所以窄终端（内置 `$` 隐藏）下仍会显示。
 - 金额规则：成本为 0 或非法时不渲染整块；`0 < 金额 < 0.01` 显示 `¥<0.01`；其余保留两位小数。舍入用十进制移位，避免 `0.075` 这类二进制边界少进一位。
 
